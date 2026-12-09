@@ -83,6 +83,19 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
         }
     }
 
+    /// <summary>
+    /// The context bar's update: what's used and the window, and what the SDK says it's made of when it says so
+    /// (`systemTokens`, `toolDefinitionsTokens`, `conversationTokens`; each left out when the CLI doesn't give it).
+    /// </summary>
+    private static JsonObject UsageUpdate(SessionUsageInfoData d)
+    {
+        var update = new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = d.CurrentTokens, ["size"] = d.TokenLimit };
+        if (d.SystemTokens is { } system) update["systemTokens"] = system;
+        if (d.ToolDefinitionsTokens is { } tools) update["toolDefinitionsTokens"] = tools;
+        if (d.ConversationTokens is { } conversation) update["conversationTokens"] = conversation;
+        return update;
+    }
+
     private IEnumerable<AgentOutput> MapMain(SessionEvent ev)
     {
         // HydraFusion replays tool/message events at commit with a commit id. Drop a replay only when its live twin
@@ -139,7 +152,7 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
                 break;
             case SessionUsageInfoEvent ui when !history:
                 _size = ui.Data.TokenLimit;
-                yield return new Update(new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = ui.Data.CurrentTokens, ["size"] = ui.Data.TokenLimit });
+                yield return new Update(UsageUpdate(ui.Data));
                 break;
             case AssistantUsageEvent au when !history:
                 _in += au.Data.InputTokens ?? 0; _out += au.Data.OutputTokens ?? 0; _reasoning += au.Data.ReasoningTokens ?? 0;
