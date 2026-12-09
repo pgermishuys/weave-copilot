@@ -180,6 +180,31 @@ public class EventMapperTests
     }
 
     [Fact]
+    public void The_context_bar_update_carries_what_the_context_is_made_of_when_the_CLI_says()
+    {
+        var update = Assert.Single(Run(new EventMapper(), Ev.Make("session.usage_info",
+            """{"currentTokens":17000,"tokenLimit":100000,"messagesLength":2,"systemTokens":2900,"toolDefinitionsTokens":8100,"conversationTokens":6000}"""))
+            .OfType<Update>()).Body;
+
+        Assert.Equal("17000", update["used"]!.ToJsonString());
+        Assert.Equal("2900", update["systemTokens"]!.ToJsonString());
+        Assert.Equal("8100", update["toolDefinitionsTokens"]!.ToJsonString());
+        Assert.Equal("6000", update["conversationTokens"]!.ToJsonString());
+    }
+
+    [Fact]
+    public void The_context_bar_update_leaves_out_what_the_CLI_doesnt_give()
+    {
+        var update = Assert.Single(Run(new EventMapper(), Ev.Make("session.usage_info",
+            """{"currentTokens":17000,"tokenLimit":100000,"messagesLength":2,"conversationTokens":6000}"""))
+            .OfType<Update>()).Body;
+
+        Assert.False(update.ContainsKey("systemTokens"));
+        Assert.False(update.ContainsKey("toolDefinitionsTokens"));
+        Assert.Equal("6000", update["conversationTokens"]!.ToJsonString());
+    }
+
+    [Fact]
     public void A_main_agent_call_reports_its_tokens_against_the_window_a_subagent_call_does_not()
     {
         var m = new EventMapper();
