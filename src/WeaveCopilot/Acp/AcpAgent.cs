@@ -25,11 +25,15 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
         public IDisposable? Subscription { get; set; }
         /// <summary>Id of the UserMessageEvent that started the running prompt: where a fork made mid-turn is cut.</summary>
         public string? TurnUserEventId { get; set; }
+        /// <summary>"server\0tool" pairs the user allowed a view to call for the rest of the session.</summary>
+        public System.Collections.Concurrent.ConcurrentDictionary<string, bool> AppCallsAllowed { get; } = [];
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Sess> _sessions = [];
     private IReadOnlyList<ModelEntry>? _models;
     private Task<bool>? _hydraProbe;
+    /// <summary>The client said at <c>initialize</c> it can show MCP App views.</summary>
+    private bool _mcpApps;
 
     public void Attach()
     {
@@ -46,7 +50,7 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
         {
             return method switch
             {
-                "initialize" => await InitializeAsync(),
+                "initialize" => await InitializeAsync(p),
                 "_fleet/models" => await ModelsRequestAsync(p),
                 "session/new" => await NewAsync(p),
                 "session/load" => await LoadAsync(p),
@@ -70,6 +74,8 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
                 "_fleet/fork" => await ForkAsync(p),
                 "_fleet/work/stop" => await StopWorkAsync(p),
                 "_fleet/work/output" => await WorkOutputAsync(p),
+                "_fleet/mcp_app/read" => await AppReadAsync(p),
+                "_fleet/mcp_app/call" => await AppCallAsync(p),
                 _ => throw new JsonRpcException(-32601, $"Method not found: {method}"),
             };
         }
@@ -135,10 +141,14 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
         return new JsonObject { ["removed"] = Login.SignOut(s.Login) };
     }
 
-    private async Task<JsonNode?> InitializeAsync()
+    /// <summary><c>clientCapabilities._meta.mcpApps: true</c> turns MCP App views on for this process (the CLI's gate is set when it starts, here).</summary>
+    private async Task<JsonNode?> InitializeAsync(JsonNode? p)
     {
-        await host.StartAsync();
+        _mcpApps = p?["clientCapabilities"]?["_meta"]?["mcpApps"] is JsonValue v && v.TryGetValue<bool>(out var on) && on;
+        await host.StartAsync(_mcpApps);
         var cli = await host.VersionAsync();
+        var meta = new JsonObject { ["cliVersion"] = cli };
+        if (_mcpApps) meta["mcpApps"] = true;
         return new JsonObject
         {
             ["protocolVersion"] = 1,
@@ -148,7 +158,7 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
                 ["promptCapabilities"] = new JsonObject { ["image"] = true, ["embeddedContext"] = true },
             },
             ["agentInfo"] = new JsonObject { ["name"] = "weave-copilot", ["version"] = version },
-            ["_meta"] = new JsonObject { ["cliVersion"] = cli },
+            ["_meta"] = meta,
         };
     }
 
@@ -158,7 +168,14 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
         var models = await ModelsAsync(cwd);
         var model = DefaultFor(models);
         var s = await Register(await host.CreateAsync(cwd, model, Permission, AcpMcpServer.Parse(p?["mcpServers"]), SkillDirectories(p)), cwd, model);
-        return new JsonObject { ["sessionId"] = s.Session.Id, ["models"] = ModelsJson(models, s.Model) };
+        return WithApps(new JsonObject { ["sessionId"] = s.Session.Id, ["models"] = ModelsJson(models, s.Model) }, s);
+    }
+
+    /// <summary>When the client opted in, says whether the CLI granted this session views (it can refuse, e.g. with COPILOT_MCP_APPS=false).</summary>
+    private JsonObject WithApps(JsonObject response, Sess s)
+    {
+        if (_mcpApps) response["_meta"] = new JsonObject { ["mcpApps"] = s.Session.McpApps };
+        return response;
     }
 
     /// <summary>Auto when the account lists it, else the first model listed; null only when there are none.</summary>
@@ -206,7 +223,7 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
         var models = await ModelsAsync(cwd);
         var s = await Register(await host.ResumeAsync(id, cwd, Permission, AcpMcpServer.Parse(p?["mcpServers"]), SkillDirectories(p)), cwd, null, replay: true);
         await PublishTodosAsync(id, s);
-        return new JsonObject { ["models"] = ModelsJson(models, s.Model) };
+        return WithApps(new JsonObject { ["models"] = ModelsJson(models, s.Model) }, s);
     }
 
     /// <summary>Wires events and the permission callback, then (for load) replays history before returning.</summary>
@@ -440,6 +457,53 @@ public sealed class AcpAgent(JsonRpcConnection rpc, ICopilotHost host, bool hydr
         var r = await s.Session.ReadTaskOutputAsync(item.Id, offset > 0 ? $"shell-output:v1:{offset}" : null);
         var next = r.Cursor?.LastIndexOf(':') is >= 0 and var i && long.TryParse(r.Cursor![(i + 1)..], out var n) ? n : offset + System.Text.Encoding.UTF8.GetByteCount(r.Text);
         return new JsonObject { ["text"] = r.Text, ["nextOffset"] = next, ["size"] = next, ["truncated"] = false };
+    }
+
+    private Sess AppSession(JsonNode? p)
+    {
+        var s = Find(p);
+        if (!s.Session.McpApps) throw new JsonRpcException(-32000, "MCP App views are off for this session");
+        return s;
+    }
+
+    /// <summary>A view's resource (a <c>ui://</c> uri) from one of the session's MCP servers, whole: <c>{contents: [{uri, mimeType, text | blob, _meta?}]}</c>.</summary>
+    private async Task<JsonNode?> AppReadAsync(JsonNode? p)
+    {
+        var s = AppSession(p);
+        var server = p.Str("server") ?? throw new JsonRpcException(-32602, "server is required");
+        var uri = p.Str("uri") ?? throw new JsonRpcException(-32602, "uri is required");
+        return new JsonObject { ["contents"] = await s.Session.ReadAppResourceAsync(server, uri) };
+    }
+
+    /// <summary>
+    /// A view calls a tool on its own server. The CLI runs these without asking (checked on CLI 1.0.105), so the user is asked here,
+    /// through the same <c>session/request_permission</c> as every tool: allow once, always (this tool, this session), or deny
+    /// (error -32003). Responds with the MCP <c>CallToolResult</c>.
+    /// </summary>
+    private async Task<JsonNode?> AppCallAsync(JsonNode? p)
+    {
+        var s = AppSession(p);
+        var server = p.Str("server") ?? throw new JsonRpcException(-32602, "server is required");
+        var tool = p.Str("tool") ?? throw new JsonRpcException(-32602, "tool is required");
+        var args = p?["arguments"] as JsonObject;
+        var key = server + "\0" + tool;
+        if (!s.AppCallsAllowed.ContainsKey(key))
+        {
+            JsonNode? outcome = null;
+            try
+            {
+                var res = await rpc.SendRequestAsync("session/request_permission", new JsonObject
+                {
+                    ["sessionId"] = s.Session.Id, ["toolCall"] = McpApps.PermissionToolCall(server, tool, args), ["options"] = PermissionMapper.Options(),
+                });
+                outcome = res?["outcome"];
+            }
+            catch (Exception e) when (e is not OperationCanceledException) { /* a failed ask denies */ }
+            var choice = outcome is JsonObject o && o.Str("outcome") == "selected" ? o.Str("optionId") : null;
+            if (choice is not ("allow_once" or "allow_always")) throw new JsonRpcException(-32003, $"The user didn't allow the {server} view to call {tool}");
+            if (choice == "allow_always") s.AppCallsAllowed[key] = true;
+        }
+        return await s.Session.CallAppToolAsync(server, tool, args);
     }
 
     /// <summary>Compacts the session's history now. Not while a turn runs: -32001 tells the caller to wait.</summary>
