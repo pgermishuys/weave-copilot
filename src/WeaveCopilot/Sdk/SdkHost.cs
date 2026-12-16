@@ -1,5 +1,7 @@
 using GitHub.Copilot;
 using GitHub.Copilot.Rpc;
+using System.Text.Json.Nodes;
+using Apps = WeaveCopilot.Acp.McpApps;
 
 namespace WeaveCopilot.Sdk;
 
@@ -36,7 +38,18 @@ public sealed class SdkHost(string cliPath, bool hydraFusion) : ICopilotHost
 
     private readonly ExperimentalGuard? _guard = hydraFusion ? new ExperimentalGuard(ExperimentalGuard.DefaultHome()) : null;
 
-    public Task StartAsync() { _guard?.Snapshot(); return _client.StartAsync(); }
+    private bool _mcpApps;
+
+    /// <summary>The CLI only advertises MCP Apps to servers with COPILOT_MCP_APPS set, and then does so for every session, so it is set only when the client opted in.</summary>
+    public Task StartAsync(bool mcpApps = false)
+    {
+        _mcpApps = mcpApps;
+        if (mcpApps) Environment.SetEnvironmentVariable(McpAppsGate, "true");
+        _guard?.Snapshot();
+        return _client.StartAsync();
+    }
+
+    public const string McpAppsGate = "COPILOT_MCP_APPS";
 
     /// <summary>Puts the user's settings.json `experimental` value back; safe to call more than once.</summary>
     public void RestoreSettings() => _guard?.Restore();
@@ -77,7 +90,7 @@ public sealed class SdkHost(string cliPath, bool hydraFusion) : ICopilotHost
         var config = new SessionConfig { Model = model, WorkingDirectory = cwd, Streaming = true, OnPermissionRequest = Wrap(permission) };
         Gate(config);
         Discover(config, skillDirectories);
-        config.McpServers = ToSdk(mcp);
+        config.McpServers = ToSdk(mcp, _mcpApps);
         return new SdkSession(await _client.CreateSessionAsync(config));
     }
 
@@ -86,7 +99,7 @@ public sealed class SdkHost(string cliPath, bool hydraFusion) : ICopilotHost
         var config = new ResumeSessionConfig { WorkingDirectory = cwd, Streaming = true, OnPermissionRequest = Wrap(permission) };
         Gate(config);
         Discover(config, skillDirectories);
-        config.McpServers = ToSdk(mcp);
+        config.McpServers = ToSdk(mcp, _mcpApps);
         return new SdkSession(await _client.ResumeSessionAsync(sessionId, config));
     }
 
@@ -104,14 +117,22 @@ public sealed class SdkHost(string cliPath, bool hydraFusion) : ICopilotHost
     public static IReadOnlyList<AgentEntry> UserAgents(IEnumerable<AgentInfo> agents) =>
         [.. agents.Where(a => a.UserInvocable != false).Select(a => new AgentEntry(a.Name, a.DisplayName, a.Description, a.Source?.Value))];
 
-    private static Dictionary<string, McpServerConfig>? ToSdk(IReadOnlyList<AcpMcpServer>? servers) =>
+    /// <summary>
+    /// With views on, each server lists all its tools as <c>*</c>: the same as the default (null) for the model, but CLI 1.0.105 refuses to
+    /// start a server for a view's read or call before the first turn ("No tools specified") without it.
+    /// </summary>
+    internal static Dictionary<string, McpServerConfig>? ToSdk(IReadOnlyList<AcpMcpServer>? servers, bool mcpApps = false) =>
         servers is { Count: > 0 }
-            ? servers.ToDictionary(s => s.Name, s => (McpServerConfig)new McpHttpServerConfig { Url = s.Url, Headers = s.Headers.ToDictionary(h => h.Key, h => h.Value) })
+            ? servers.ToDictionary(s => s.Name, s => (McpServerConfig)new McpHttpServerConfig
+            {
+                Url = s.Url, Headers = s.Headers.ToDictionary(h => h.Key, h => h.Value), Tools = mcpApps ? ["*"] : null,
+            })
             : null;
 
     /// <summary>HydraFusion is opt-in: only with --hydrafusion do we turn on experimental mode and its single rollout flag.</summary>
     private void Gate(SessionConfigBase config)
     {
+        if (_mcpApps) config.EnableMcpApps = true;
         if (!hydraFusion) return;
         config.EnableExperimentalMode = true;
         config.FeatureFlags = new Dictionary<string, bool> { ["HYDRAFUSION_ROLLOUT"] = true };
@@ -181,6 +202,11 @@ public sealed class SdkHost(string cliPath, bool hydraFusion) : ICopilotHost
             var r = await s.Rpc.Tasks.ReadOutputAsync(id, cursor, null);
             return new TaskOutput(r.Text ?? "", r.Cursor, r.Exit is not null, r.Exit?.ExitCode is { } code ? (int)code : null);
         }
+        public bool McpApps => s.Capabilities?.Ui?.McpApps == true;
+        public async Task<JsonArray> ReadAppResourceAsync(string server, string uri) => new(
+            (await s.Rpc.Mcp.Apps.ReadResourceAsync(server, uri)).Contents.Select(c => (JsonNode)Apps.Content(c.Uri, c.MimeType, c.Text, c.Blob, Apps.ToObject(c.Meta))).ToArray());
+        public async Task<JsonObject> CallAppToolAsync(string server, string tool, JsonObject? arguments) =>
+            Apps.ToObject(await s.Rpc.Mcp.Apps.CallToolAsync(server, tool, server, Apps.ToElements(arguments))) ?? [];
         public ValueTask DisposeAsync() => s.DisposeAsync();
     }
 }

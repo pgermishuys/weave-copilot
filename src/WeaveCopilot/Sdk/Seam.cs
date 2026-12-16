@@ -1,5 +1,6 @@
 using GitHub.Copilot;
 using GitHub.Copilot.Rpc;
+using System.Text.Json.Nodes;
 
 namespace WeaveCopilot.Sdk;
 
@@ -80,12 +81,19 @@ public interface ICopilotSession : IAsyncDisposable
     Task<bool> CancelTaskAsync(string id);
     /// <summary>A detached shell's output from a cursor (null: from the start). Don't use the task list: the SDK can't parse it.</summary>
     Task<TaskOutput> ReadTaskOutputAsync(string id, string? cursor);
+    /// <summary>True when the CLI granted this session MCP App views (the client opted in and the CLI's gate is on).</summary>
+    bool McpApps { get; }
+    /// <summary>Reads a resource (a <c>ui://</c> view) from one of the session's MCP servers: the MCP <c>contents</c> array.</summary>
+    Task<JsonArray> ReadAppResourceAsync(string server, string uri);
+    /// <summary>Calls a server's tool as that server's view (SEP-1865): the MCP <c>CallToolResult</c>. The CLI asks no permission for it; the caller must.</summary>
+    Task<JsonObject> CallAppToolAsync(string server, string tool, JsonObject? arguments);
 }
 
 /// <summary>Small seam around the Copilot client (one CLI child process).</summary>
 public interface ICopilotHost : IAsyncDisposable
 {
-    Task StartAsync();
+    /// <summary>Starts the CLI child. <paramref name="mcpApps"/>: the client can show MCP App views, so the CLI's gate is turned on and every session asks for them.</summary>
+    Task StartAsync(bool mcpApps = false);
     Task<string?> VersionAsync();
     /// <summary>Throws if the CLI child process is gone.</summary>
     Task PingAsync();

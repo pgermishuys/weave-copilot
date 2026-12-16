@@ -135,6 +135,19 @@ public sealed class FakeSession(string id) : ICopilotSession
     public TaskOutput ReadResult { get; set; } = new("", null, false, null);
     public Task<bool> CancelTaskAsync(string id) { Cancelled.Add(id); return Task.FromResult(CancelResult); }
     public Task<TaskOutput> ReadTaskOutputAsync(string id, string? cursor) { Reads.Add((id, cursor)); return Task.FromResult(ReadResult); }
+    public bool McpApps { get; set; }
+    public List<(string Server, string Uri)> AppReads { get; } = [];
+    public List<(string Server, string Tool, JsonObject? Args)> AppCalls { get; } = [];
+    public Task<JsonArray> ReadAppResourceAsync(string server, string uri)
+    {
+        AppReads.Add((server, uri));
+        return Task.FromResult(new JsonArray(new JsonObject { ["uri"] = uri, ["mimeType"] = "text/html;profile=mcp-app", ["text"] = "<p>chart</p>" }));
+    }
+    public Task<JsonObject> CallAppToolAsync(string server, string tool, JsonObject? arguments)
+    {
+        AppCalls.Add((server, tool, arguments));
+        return Task.FromResult(new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "series ok" }) });
+    }
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     private sealed class Noop : IDisposable { public void Dispose() { } }
 }
@@ -149,7 +162,8 @@ public sealed class FakeHost : ICopilotHost
     public int Creates { get; private set; }
     public PermissionCallback? Permission { get; private set; }
 
-    public Task StartAsync() => Task.CompletedTask;
+    public bool? StartedWithApps { get; private set; }
+    public Task StartAsync(bool mcpApps = false) { StartedWithApps = mcpApps; return Task.CompletedTask; }
     public Task<string?> VersionAsync() => Task.FromResult<string?>("9.9.9");
     public Task PingAsync() => Task.CompletedTask;
     public AuthStatus Auth { get; set; } = new(true, "user", "https://github.com", "octo-demo", null);

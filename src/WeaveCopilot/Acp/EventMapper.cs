@@ -37,6 +37,7 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
     private readonly HashSet<string> _toolsSeen = [];
     private readonly HashSet<string> _userShells = [];         // tool call ids of the user's own `!` commands
     private readonly HashSet<string> _sqlCalls = [];            // Copilot keeps its todo list in a `todos` table it writes with the sql tool
+    private readonly Dictionary<string, (string? Server, string? Tool)> _mcpCalls = [];   // a view names the MCP server and tool that made it
     private readonly Dictionary<string, int> _phaseIndex = [];
     private readonly Dictionary<string, string?> _compactionTriggers = [];   // a Complete without a trigger of its own takes its Start's
     private long _in, _out, _cacheRead, _cacheWrite, _reasoning;
@@ -347,6 +348,7 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
         var id = d.ToolCallId ?? "";
         _toolsSeen.Add(id);
         _liveToolStarts.Add(id);
+        if (d.McpServerName is not null) _mcpCalls[id] = (d.McpServerName, d.McpToolName);
         var args = Json.FromElement(d.Arguments);
         var path = PathOf(args);
         var title = d.ToolTitle ?? d.ToolName ?? "Tool";
@@ -379,6 +381,10 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
             body["content"] = new JsonArray(new JsonObject { ["type"] = "content", ["content"] = new JsonObject { ["type"] = "text", ["text"] = text } });
         if (d.Result is { } r)
             body["rawOutput"] = new JsonObject { ["content"] = r.Content, ["detailedContent"] = r.DetailedContent };
+        // An MCP App view (only when the client opted in): passed whole, so the client can show it without asking again.
+        _mcpCalls.Remove(id, out var mcp);
+        if (d.Result?.UiResource is { } ui)
+            body["_meta"] = new JsonObject { ["uiResource"] = McpApps.UiResource(ui, mcp.Server, mcp.Tool) };
         yield return new Update(body);
     }
 
