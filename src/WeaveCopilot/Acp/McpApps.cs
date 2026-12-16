@@ -39,6 +39,26 @@ public static class McpApps
         return o;
     }
 
+    /// <summary>
+    /// The tool's MCP <c>CallToolResult</c> for its view (<c>ui/notifications/tool-result</c>): <c>{content, structuredContent?}</c>, the
+    /// blocks and JSON as the CLI recorded them (read from the event's own JSON so nothing is re-shaped). No <c>_meta</c>: the CLI keeps
+    /// only a FIDES label (<c>mcpMeta: {ifc}</c>) of it, not the server's. Over <see cref="MaxBytes"/>: <c>{omitted: "tooLarge", size}</c>.
+    /// </summary>
+    public static JsonObject Result(SessionEvent ev)
+    {
+        var raw = Json.Parse(ev.ToJson())?["data"]?["result"];
+        var content = raw?["contents"]?.DeepClone() as JsonArray;
+        if (content is null)
+        {
+            content = [];
+            if (raw.Str("content") is { Length: > 0 } text) content.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+        }
+        var o = new JsonObject { ["content"] = content };
+        if (raw?["structuredContent"] is { } structured) o["structuredContent"] = structured.DeepClone();
+        var size = Encoding.UTF8.GetByteCount(o.ToJsonString());
+        return size > MaxBytes ? new JsonObject { ["omitted"] = "tooLarge", ["size"] = size } : o;
+    }
+
     /// <summary>The resource's <c>_meta</c> as MCP writes it: <c>{ui: {csp: {connectDomains, resourceDomains, frameDomains, baseUriDomains}, permissions: {camera: {}, ...}, domain, prefersBorder}}</c>.</summary>
     private static JsonObject? UiMeta(ToolExecutionCompleteUIResourceMetaUI? ui)
     {

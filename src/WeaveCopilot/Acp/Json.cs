@@ -13,7 +13,7 @@ internal sealed partial class AcpJsonContext : JsonSerializerContext;
 
 internal static class Json
 {
-    /// <summary>Serializes a wire message, omitting null fields (but not a null `result`: `_fleet/work/output` answers null for unknown work; raw tool input/output is passed through untouched).</summary>
+    /// <summary>Serializes a wire message, omitting null fields (but not a null `result`: `_fleet/work/output` answers null for unknown work; raw tool input/output and an MCP result's structuredContent are passed through untouched).</summary>
     public static string Serialize(JsonNode node)
     {
         Prune(node);
@@ -26,7 +26,7 @@ internal static class Json
         {
             case JsonObject o:
                 foreach (var key in o.Where(kv => kv.Value is null && kv.Key is not ("id" or "result")).Select(kv => kv.Key).ToList()) o.Remove(key);
-                foreach (var (key, value) in o) if (key is not ("rawInput" or "rawOutput")) Prune(value);
+                foreach (var (key, value) in o) if (key is not ("rawInput" or "rawOutput" or "structuredContent")) Prune(value);
                 break;
             case JsonArray a:
                 foreach (var item in a) Prune(item);

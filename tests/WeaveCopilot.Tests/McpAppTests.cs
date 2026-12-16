@@ -22,9 +22,9 @@ public class McpAppTests
     private static GitHub.Copilot.SessionEvent McpStart(string id) => Ev.Make("tool.execution_start",
         $$$"""{"toolCallId":"{{{id}}}","toolName":"harbor-show_metrics","mcpServerName":"harbor","mcpToolName":"show_metrics","arguments":{}}""");
 
-    private static GitHub.Copilot.SessionEvent DoneWithView(string id, string html) => Ev.Make("tool.execution_complete",
-        """{"toolCallId":"ID","success":true,"result":{"content":"chart drawn","uiResource":{"uri":"ui://harbor/chart.html","mimeType":"text/html;profile=mcp-app","text":"HTML","_meta":{"ui":{"csp":{"connectDomains":["https://api.example.test"],"resourceDomains":["https://cdn.example.test"]},"permissions":{"clipboardWrite":{}},"prefersBorder":true}}}}}"""
-            .Replace("\"ID\"", $"\"{id}\"").Replace("\"HTML\"", $"\"{html}\""));
+    private static GitHub.Copilot.SessionEvent DoneWithView(string id, string html, string result = "") => Ev.Make("tool.execution_complete",
+        """{"toolCallId":"ID","success":true,"result":{"content":"chart drawn"RESULT,"uiResource":{"uri":"ui://harbor/chart.html","mimeType":"text/html;profile=mcp-app","text":"HTML","_meta":{"ui":{"csp":{"connectDomains":["https://api.example.test"],"resourceDomains":["https://cdn.example.test"]},"permissions":{"clipboardWrite":{}},"prefersBorder":true}}}}}"""
+            .Replace("\"ID\"", $"\"{id}\"").Replace("\"HTML\"", $"\"{html}\"").Replace("RESULT", result));
 
     [Fact]
     public async Task Without_the_opt_in_nothing_changes()
@@ -91,6 +91,42 @@ public class McpAppTests
         Assert.Equal(McpApps.MaxBytes + 1, ui["size"]!.GetValue<int>());
         Assert.Equal("ui://harbor/chart.html", ui.Str("uri"));
         Assert.Equal("harbor", ui.Str("server"));
+    }
+
+    private static JsonNode WireMeta(string result)
+    {
+        var update = new[] { McpStart("t1"), DoneWithView("t1", "<p/>", result) }.SelectMany(new EventMapper().Map).Cast<Update>().Last().Body;
+        return Json.Parse(Json.Serialize(update))!["_meta"]!;
+    }
+
+    [Fact]
+    public void A_view_gets_the_tools_mcp_blocks_and_structured_content_as_the_cli_recorded_them()
+    {
+        var meta = WireMeta(""","contents":[{"type":"text","text":"3 points"},{"type":"image","data":"aGk=","mimeType":"image/png"}],"structuredContent":{"series":[1,2,3],"unit":null}""");
+        var result = meta["mcpResult"]!;
+        Assert.Equal("3 points", result["content"]![0]!.Str("text"));
+        Assert.Equal("image/png", result["content"]![1]!.Str("mimeType"));
+        Assert.Equal(3, result["structuredContent"]!["series"]!.AsArray().Count);
+        Assert.True(result["structuredContent"]!.AsObject().ContainsKey("unit"));   // a null in the data stays on the wire
+        Assert.Null(result["_meta"]);                                               // the CLI doesn't keep the server's _meta
+        Assert.NotNull(meta["uiResource"]);
+    }
+
+    [Fact]
+    public void Without_blocks_the_result_is_the_text_and_without_structured_content_there_is_none()
+    {
+        var result = WireMeta("")["mcpResult"]!;
+        Assert.Equal("chart drawn", Assert.Single(result["content"]!.AsArray())!.Str("text"));
+        Assert.Null(result["structuredContent"]);
+    }
+
+    [Fact]
+    public void A_result_over_one_megabyte_is_left_out_with_a_marker()
+    {
+        var result = WireMeta($$""","structuredContent":{"blob":"{{new string('y', McpApps.MaxBytes)}}"}""")["mcpResult"]!;
+        Assert.Equal("tooLarge", result.Str("omitted"));
+        Assert.True(result["size"]!.GetValue<int>() > McpApps.MaxBytes);
+        Assert.Null(result["content"]);
     }
 
     [Fact]
