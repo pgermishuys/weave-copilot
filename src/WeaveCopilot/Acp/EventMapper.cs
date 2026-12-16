@@ -148,7 +148,7 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
                 yield return ToolStart(ts.Data);
                 break;
             case ToolExecutionCompleteEvent tc:
-                foreach (var o in ToolComplete(tc.Data)) yield return o;
+                foreach (var o in ToolComplete(tc.Data, tc)) yield return o;
                 if (!history && tc.Data.ToolCallId is { } doneId && _sqlCalls.Remove(doneId)) yield return new TodosMaybeChanged();
                 break;
             case SessionUsageInfoEvent ui when !history:
@@ -366,7 +366,7 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
         return new Update(body);
     }
 
-    private IEnumerable<AgentOutput> ToolComplete(ToolExecutionCompleteData d)
+    private IEnumerable<AgentOutput> ToolComplete(ToolExecutionCompleteData d, SessionEvent ev)
     {
         var id = d.ToolCallId ?? "";
         _liveToolDones.Add(id);
@@ -384,7 +384,7 @@ public sealed class EventMapper(string? cwd = null, bool history = false)
         // An MCP App view (only when the client opted in): passed whole, so the client can show it without asking again.
         _mcpCalls.Remove(id, out var mcp);
         if (d.Result?.UiResource is { } ui)
-            body["_meta"] = new JsonObject { ["uiResource"] = McpApps.UiResource(ui, mcp.Server, mcp.Tool) };
+            body["_meta"] = new JsonObject { ["uiResource"] = McpApps.UiResource(ui, mcp.Server, mcp.Tool), ["mcpResult"] = McpApps.Result(ev) };
         yield return new Update(body);
     }
 

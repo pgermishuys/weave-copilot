@@ -66,6 +66,8 @@ _meta.uiResource = {
 }
 ```
 
+Beside it, `_meta.mcpResult` is the tool's MCP `CallToolResult` for the view's first draw (`ui/notifications/tool-result`): `{content: [MCP content blocks], structuredContent?}`, as the CLI recorded them (a `null` inside `structuredContent` is kept). Without blocks, `content` is the result text as one text block. It has no `_meta`: the CLI doesn't keep the server's result `_meta` (its `mcpMeta` is only a FIDES security label). Over 1 MB (its JSON in UTF-8): `{omitted:"tooLarge", size}`. Only on an update that has `uiResource`.
+
 - **A view calling a tool** goes through `_fleet/mcp_app/call`. The CLI runs a view's call without asking (checked on CLI 1.0.105; it only enforces that a view calls its own server and only tools the server marks for apps), so the agent asks first with `session/request_permission`: `toolCall: {toolCallId:"app-call-N", title:"harbor view wants to call get_series", kind:"other", rawInput: arguments, _meta:{toolName, mcpApp:{server, tool}}}` and the usual three options. `allow_always` covers that server's tool for the rest of the session; `reject_once` or a cancelled answer is error -32003 and nothing is called.
 
 ### HydraFusion (`--hydrafusion`)
